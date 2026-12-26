@@ -2,8 +2,6 @@ package com.example.recstatus
 
 import android.media.MediaRecorder.AudioSource
 
-enum class RecStatus { REC, NOT_REC, UNKNOWN }
-
 data class AudioClient(val source: Int, val silenced: Boolean)
 
 /**

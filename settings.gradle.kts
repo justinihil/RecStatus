@@ -24,4 +24,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "RecStatus"
 include(":app")
+include(":wear")
  

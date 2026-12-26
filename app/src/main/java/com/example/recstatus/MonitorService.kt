@@ -16,6 +16,8 @@ import android.media.AudioRecordingConfiguration
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 
 /** Observes camera availability and active audio recordings. Never opens the camera or mic. */
 class MonitorService : Service() {
@@ -23,6 +25,11 @@ class MonitorService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var cameraManager: CameraManager
     private lateinit var audioManager: AudioManager
+    private lateinit var watch: WatchLink
+    private lateinit var wakeLock: PowerManager.WakeLock
+
+    /** When the current recording started, or null if not recording or the start was not seen. */
+    private var recordingSince: Long? = null
 
     private var started = false
     private var expectedCameras = emptySet<String>()
@@ -48,6 +55,14 @@ class MonitorService : Service() {
         }
     }
 
+    // Keeps the watch from going stale, and tells it the phone is still there.
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            sendStatus()
+            handler.postDelayed(this, HEARTBEAT_MS)
+        }
+    }
+
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             log(if (intent.action == Intent.ACTION_SCREEN_ON) "SCREEN on" else "SCREEN off")
@@ -70,6 +85,12 @@ class MonitorService : Service() {
         started = true
         cameraManager = getSystemService(CameraManager::class.java)
         audioManager = getSystemService(AudioManager::class.java)
+        watch = WatchLink(applicationContext)
+        // Without this the CPU sleeps with the screen off, heartbeats stop and the watch
+        // drops to UNKNOWN. Held only while the user has monitoring switched on.
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RecStatus:monitor")
+        wakeLock.acquire()
         expectedCameras = cameraManager.cameraIdList.toSet()
         log("MONITOR started, cameras=$expectedCameras")
         Monitor.running.value = true
@@ -82,6 +103,7 @@ class MonitorService : Service() {
         onAudio(audioManager.activeRecordingConfigurations, "initial")
         cameraManager.registerAvailabilityCallback(cameraCallback, handler)
         handler.postDelayed(poll, POLL_MS)
+        handler.post(heartbeat)
     }
 
     override fun onDestroy() {
@@ -90,6 +112,8 @@ class MonitorService : Service() {
             cameraManager.unregisterAvailabilityCallback(cameraCallback)
             audioManager.unregisterAudioRecordingCallback(audioCallback)
             unregisterReceiver(screenReceiver)
+            watch.send(RecStatus.UNKNOWN, null)
+            wakeLock.release()
             log("MONITOR stopped")
         }
         Monitor.status.value = RecStatus.UNKNOWN
@@ -123,9 +147,19 @@ class MonitorService : Service() {
         val old = Monitor.status.value
         if (new != old) {
             Monitor.status.value = new
+            // Only time recordings whose start we actually saw.
+            recordingSince =
+                if (new == RecStatus.REC && old == RecStatus.NOT_REC) SystemClock.elapsedRealtime()
+                else null
+            sendStatus()
             log("STATE $old -> $new")
         }
     }
+
+    private fun sendStatus() = watch.send(
+        Monitor.status.value,
+        recordingSince?.let { SystemClock.elapsedRealtime() - it },
+    )
 
     private fun log(message: String) = Monitor.event(this, message)
 
